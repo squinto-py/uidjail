@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Runs every test in parallel, offline. Usage: tests/run.sh [test_name...]
 # Set UIDJAIL or PROBE to test another copy of bin/uidjail or bin/sameuid-probe. The tests signal only processes that they start.
-# shellcheck disable=SC2016,SC2329 # Code in single quotes runs in another shell, and so do exported functions.
+# shellcheck disable=SC2016,SC2317,SC2329 # Code in single quotes runs in another shell, and so do exported functions.
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit
 root=$PWD

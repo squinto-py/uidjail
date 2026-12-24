@@ -31,7 +31,7 @@ if [ "${1-}" != --inside ]; then
   )
   # unshare does not pass signals on, so this shell stays outside and sends them to the process group of the job.
   ready='' canceled=''
-  # shellcheck disable=SC2329
+  # shellcheck disable=SC2317,SC2329
   pass() {
     local init=''
     [ "$ready" ] || { canceled=1; kill -s KILL $! || :; }
