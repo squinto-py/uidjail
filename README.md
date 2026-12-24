@@ -1,11 +1,26 @@
 # uidjail
 
-uidjail runs a command that can't see, signal, or control your other processes, without root.
+[![CI](https://github.com/squinto-py/uidjail/actions/workflows/ci.yml/badge.svg)](https://github.com/squinto-py/uidjail/actions/workflows/ci.yml)
 
-It is one readable shell script for Linux. It needs bash and util-linux.
+**A test suite that runs as you can kill your editor, and a strict systemd sandbox doesn't stop it.**
+uidjail runs a command that can't see, signal, or control your other processes, without root.
 
 ```sh
 uidjail npm test
+```
+
+![Seven ways for a job to reach your other processes. A strict systemd unit leaves six open. The same unit with uidjail closes all seven.](docs/overview.svg)
+
+It is one readable shell script for Linux. It needs bash and util-linux. It covers control between processes, not files or the network, so read the [limits](#limits).
+
+## Quickstart
+
+```sh
+git clone https://github.com/squinto-py/uidjail
+cd uidjail
+bin/sameuid-probe                 # what a plain process can do
+bin/sameuid-probe bin/uidjail     # what is left in the jail
+bin/uidjail ps -ef                # only the jail's own processes
 ```
 
 ## The problem
@@ -53,6 +68,8 @@ examples/demo.sh
 ```
 
 The demo runs the probe in a strict systemd unit, then in the same unit with uidjail. It takes a few seconds. It creates no files, sends only signal 0, which does nothing, and never writes to a `cgroup.kill` file.
+
+To see what each setup step of uidjail closes, open `docs/explorer.html` from your clone in a browser. It also compares uidjail with a strict systemd unit and with bubblewrap. It is one file and works offline.
 
 ## Install
 
@@ -117,6 +134,7 @@ uidjail closes one group of holes. It is not a complete sandbox.
 - `tests/run.sh` runs the tests in parallel. They work offline and signal only processes that they start.
 - `tests/mutants.sh` breaks the scripts in 44 ways and checks that a test fails each time.
 - `tests/container.sh IMAGE` runs the tests in a container of another distribution.
+- `docs/record.sh` runs the probe again for `docs/explorer.html`. It needs bubblewrap and a systemd user manager.
 
 ## License
 

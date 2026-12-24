@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="description" content="Seven things a job with your uid can do to your other processes, and what closes each one.">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:">
+<link rel="icon" href="data:,">
+<title>uidjail explorer</title>
+<style>
+:root{--bg:#eae8f1;--panel:#fbfaff;--ink:#25223a;--soft:#5d587a;--wall:#4b4378;--accent:#4b4378;--open:#b04100}
+@media (prefers-color-scheme:dark){:root{--bg:#29263c;--panel:#1c1a2b;--ink:#eeebfa;--soft:#b3acd0;--wall:#a99fdc;--accent:#a99fdc;--open:#ffa061}}
+form label{display:flex;gap:.6rem;align-items:baseline;padding:.38rem .6rem;margin-left:-.6rem;border-radius:6px}
+form label:has(:checked){background:var(--panel);font-weight:600}
+#count{font-size:1.5rem;font-weight:680;margin:0;letter-spacing:-.01em}
+#about{min-height:3em}
+.rows{background:var(--panel);border-radius:8px;overflow:hidden}
+summary{display:grid;grid-template-columns:minmax(0,15.5rem) minmax(60px,1fr) 4.2rem;gap:0 1rem;align-items:center;padding:0 1rem;min-height:56px;cursor:pointer;list-style:none}
+summary::-webkit-details-marker{display:none}
+.name{line-height:1.25}
+summary:hover .name{text-decoration:underline;text-underline-offset:3px}
+summary:focus-visible{outline-offset:-3px}
+.lane{position:relative;align-self:stretch;min-height:56px}
+.lane::before{content:"";position:absolute;top:27px;left:0;width:calc(62% - 7px);border-top:2.5px dotted var(--soft)}
+.open .lane::before{width:100%;border-top:2.5px solid var(--open)}
+.wall{position:absolute;left:62%;top:0;bottom:0;width:14px;margin-left:-7px;background:linear-gradient(var(--wall) 0 0) top/100% 50% no-repeat,linear-gradient(var(--wall) 0 0) bottom/100% 50% no-repeat;transition:background-size .3s}
+.open .wall{background-size:100% 20%}
+.dot{position:absolute;top:21px;left:calc(62% - 19px);width:14px;height:14px;margin-left:-3px;border-radius:50%;background:var(--wall)}
+.open .dot{left:calc(100% - 11px);background:var(--open)}
+.state{font-weight:650;color:var(--wall);text-align:right}.open .state{color:var(--open)}
+.more{padding:0 1rem 1rem;max-width:66ch}.more p{margin:0 0 .5rem}.more pre{background:var(--bg);padding:10px 12px}
+@media (max-width:760px){summary{grid-template-columns:minmax(0,1fr) 4rem;padding:.6rem 1rem 0}.lane{grid-row:2;grid-column:1/3;min-height:44px}.lane::before{top:21px}.dot{top:15px}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.5 ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif}
+main{max-width:1080px;margin:0 auto;padding:clamp(20px,4vw,48px) clamp(16px,4vw,40px)}
+h1{font-size:clamp(1.7rem,4.2vw,2.6rem);line-height:1.12;letter-spacing:-.02em;margin:0 0 .5rem;font-weight:680}
+h2{font-size:1.05rem;margin:0 0 .5rem}
+p{margin:0 0 1rem;max-width:66ch}
+code,pre{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+code{font-size:.92em}
+pre{font-size:.86rem;line-height:1.55;margin:0;padding:16px 18px;background:var(--panel);border-radius:8px;white-space:pre-wrap;overflow-wrap:anywhere}
+fieldset{border:0;margin:0 0 1.4rem;padding:0;min-width:0}legend{font-weight:650;padding:0;margin-bottom:.4rem}
+label{cursor:pointer}input{accent-color:var(--accent)}
+:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+button{font:inherit;font-weight:600;color:var(--bg);background:var(--ink);border:0;border-radius:6px;padding:.5rem .9rem;cursor:pointer}
+button:disabled{opacity:.45;cursor:default}
+.soft{color:var(--soft)}.note{font-size:.93rem;color:var(--soft);margin-top:1.8rem}
+.cols{display:grid;grid-template-columns:minmax(0,300px) minmax(0,1fr);gap:clamp(24px,4vw,52px);margin-top:1.8rem}
+@media (max-width:760px){.cols{grid-template-columns:minmax(0,1fr)}}
+@media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+</style>
+</head>
+<body>
+<main>
+<h1>What can a job with your uid do to your other processes?</h1>
+<p>The kernel checks most actions between processes by user ID, and a test suite or a coding agent that you start has yours. Choose where the job runs. Open a row to see why it matters and what closes it.</p>
+<div class="cols">
+<form id="form"><fieldset id="wrappers"><legend>Run the job in</legend></fieldset><fieldset id="steps"><legend>Or build uidjail one step at a time</legend></fieldset></form>
+<section>
+<p id="count" aria-live="polite"></p>
+<p id="about" class="soft"></p>
+<div class="rows"></div>
+</section>
+</div>
+<p class="note">Every result here is real. <code>docs/record.sh</code> ran <code>sameuid-probe</code> on each choice. For the steps, it ran copies of uidjail that stop after that step. uidjail doesn't cover files or the network, as the limits in the README explain.</p>
+</main>
+<!-- docs/record.sh writes this block. -->
+<script type="application/json" id="data">
+{
+"plain": ["signal","environ","cgroup","cgroupns","dbus","systemd","shm"],
+"unit": ["signal","cgroup","cgroupns","dbus","systemd","shm"],
+"bwrap-bare": ["signal","cgroup","cgroupns","dbus","systemd","shm"],
+"bwrap": [],
+"step-namespaces": ["cgroup","cgroupns","dbus","systemd","shm"],
+"step-sys": ["cgroupns","dbus","systemd","shm"],
+"step-cgroupns": ["dbus","systemd","shm"],
+"step-shm": ["dbus","systemd"],
+"uidjail": []
+}
+</script>
+<script>
+const holes = JSON.parse(document.getElementById("data").textContent)
+const $ = s => document.querySelector(s)
+const still = matchMedia("(prefers-reduced-motion: reduce)")
+
+const pid = `unshare --user --map-root-user --mount --ipc --pid --fork --kill-child --mount-proc`
+const run = `mount -t tmpfs -o nosuid,nodev,mode=755 tmpfs "$run"
+mount --no-mtab --move "$run" /run`
+const checks = {
+  signal: ["Signal a process outside", "The job can kill your editor, or any other process of yours. In a new PID namespace, processes outside have no PID, so there is nothing to signal.", pid],
+  environ: ["Read its environment in /proc", "Environment variables often hold tokens. The new /proc shows only the processes in the jail.", pid],
+  cgroup: ["Open its cgroup.kill for writing", "systemd gives you the cgroup folders of your services. Writing 1 to cgroup.kill kills the whole service. No PID is involved, so a PID namespace doesn't help.", `mount --rbind /sys /sys
+read_only /sys`],
+  cgroupns: ["Open its own cgroup.kill in a new namespace", "A process with a new user namespace and a new cgroup namespace may mount cgroup2 again, and that mount is writable. Other nested namespaces still work under this limit.", `echo 0 > /proc/sys/user/max_cgroup_namespaces`],
+  dbus: ["Reach a D-Bus socket", "Through D-Bus, a job can ask systemd to start a process outside any sandbox.", run],
+  systemd: ["Reach the private socket of your systemd", "This socket controls your systemd user manager. It is in /run too, so the same new /run hides it.", run],
+  shm: ["Share /dev/shm with your other processes", "Programs share memory through files in /dev/shm. The job gets an empty one.", `mount -t tmpfs -o nosuid,nodev,mode=1777 tmpfs /dev/shm`],
+}
+const wrappers = [
+  ["plain", "Nothing, a plain process", "The job runs like any command that you start."],
+  ["unit", "A strict systemd unit", "systemd-run --user with ProtectSystem=strict and NoNewPrivileges=yes."],
+  ["bwrap-bare", "bubblewrap, no other flags", "bwrap --dev-bind / / COMMAND. Each protection is a flag that you must know."],
+  ["bwrap", "bubblewrap, the right flags", "examples/bwrap-equivalent.sh. It closes the same holes, but the job can't create nested user namespaces."],
+  ["uidjail", "uidjail", "uidjail COMMAND. Nested user namespaces, which browser sandboxes use, still work."],
+]
+const steps = [
+  ["step-namespaces", "New namespaces and /proc", "The job gets its own list of processes. Files that control your processes are still there."],
+  ["step-sys", "Read-only /sys", "The job can no longer write to the cgroup.kill files that it sees."],
+  ["step-cgroupns", "No new cgroup namespaces", "The job can't mount a second, writable copy of the cgroup files."],
+  ["step-shm", "Own terminals and shared memory", "New /dev/pts, /dev/shm, and /dev/mqueue."],
+  ["uidjail", "A small, read-only /run", "The control sockets are gone. The command now starts with your user ID and no capabilities."],
+]
+
+for (const [list, box] of [[wrappers, "#wrappers"], [steps, "#steps"]]) {
+  list.forEach(([key, title, about], i) => {
+    const label = document.createElement("label"), input = document.createElement("input")
+    Object.assign(input, {type: "radio", name: "place"})
+    input.addEventListener("change", () => show(key, about))
+    label.append(input, box === "#steps" ? `${i + 1}. ${title}` : title)
+    $(box).append(label)
+  })
+}
+for (const [key, [name, why, code]] of Object.entries(checks)) {
+  const row = document.createElement("details")
+  row.id = key
+  row.innerHTML = `<summary><span class="name"></span><span class="lane"><i class="wall"></i><i class="dot"></i></span><span class="state"></span></summary>
+<div class="more"><p></p><pre></pre></div>`
+  row.querySelector(".name").textContent = name
+  row.querySelector("p").textContent = why
+  row.querySelector("pre").textContent = code
+  $(".rows").append(row)
+}
+
+function show(key, about) {
+  const open = holes[key]
+  $("#count").textContent = `${open.length} of 7 open`
+  $("#about").textContent = about
+  Object.keys(checks).forEach((check, i) => {
+    const row = document.getElementById(check), dot = row.querySelector(".dot")
+    row.classList.toggle("open", open.includes(check))
+    row.querySelector(".state").textContent = open.includes(check) ? "open" : "closed"
+    dot.getAnimations().forEach(a => a.cancel())
+    if (!still.matches) dot.animate({left: ["0%", getComputedStyle(dot).left]}, {duration: 600, delay: i * 60, easing: "ease-in", fill: "backwards"})
+  })
+}
+$("#wrappers input").checked = true
+show("plain", wrappers[0][2])
+</script>
+</body>
+</html>

@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 860 400" width="860" height="400" role="img" aria-labelledby="t d">
+<title id="t">What a job can do to your other processes, without and with uidjail</title>
+<desc id="d">Seven ways to reach your other processes. In a strict systemd unit, six of the seven are open: only reading another process's environment is closed. In the same unit with uidjail, all seven are closed.</desc>
+<style>
+svg{--bg:#eae8f1;--box:#fbfaff;--ink:#25223a;--soft:#5d587a;--wall:#4b4378;--open:#b04100;--on:#fff}
+@media (prefers-color-scheme:dark){svg{--bg:#29263c;--box:#1c1a2b;--ink:#eeebfa;--soft:#b3acd0;--wall:#a99fdc;--open:#ffa061}}
+text{font:16px ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;fill:var(--ink)}
+.b{font-weight:650}.s{font-size:15px;fill:var(--soft)}.o{fill:var(--open)}.w{fill:var(--wall)}
+.job{fill:var(--box);stroke:var(--wall);stroke-width:2}
+.wall{stroke:var(--wall);stroke-width:14;fill:none}
+.open,.shut{fill:none;stroke-width:2.5}.open{stroke:var(--open)}.shut{stroke:var(--soft);stroke-dasharray:2 5}
+circle{animation:4.5s ease-in-out infinite}
+.go{fill:var(--open);transform:translateX(136px);animation-name:go}
+.stop,.stopl{fill:var(--wall)}.stop{transform:translateX(679px);animation-name:stop}.stopl{transform:translateX(181px);animation-name:stopl}
+@keyframes go{0%,8%{transform:translateX(136px)}42%,60%{transform:translateX(284px);opacity:1}66%,92%{transform:translateX(284px);opacity:0}93%{transform:translateX(136px);opacity:0}100%{transform:translateX(136px);opacity:1}}
+@keyframes stop{0%,8%{transform:translateX(724px)}24%{transform:translateX(679px)}30%{transform:translateX(688px)}36%{transform:translateX(679px)}48%,100%{transform:translateX(724px)}}
+@keyframes stopl{0%,8%{transform:translateX(136px)}24%{transform:translateX(181px)}30%{transform:translateX(172px)}36%{transform:translateX(181px)}48%,100%{transform:translateX(136px)}}
+@media (prefers-reduced-motion:reduce){circle{animation:none}}
+</style>
+<rect width="860" height="400" rx="14" fill="var(--bg)"/>
+<text class="b" x="24" y="36">Strict systemd unit</text><text class="b o" x="24" y="58">6 of 7 open</text>
+<text class="s" x="430" y="48" text-anchor="middle">Your other processes</text>
+<text class="b" x="836" y="36" text-anchor="end">The same unit with uidjail</text><text class="b w" x="836" y="58" text-anchor="end">0 of 7 open</text>
+<rect class="job" x="24" y="78" width="112" height="280" rx="6"/><text class="b" x="80" y="214" text-anchor="middle">A job with</text><text class="b" x="80" y="234" text-anchor="middle">your uid</text>
+<rect class="job" x="724" y="78" width="112" height="280" rx="6"/><text class="b" x="780" y="214" text-anchor="middle">A job with</text><text class="b" x="780" y="234" text-anchor="middle">your uid</text>
+<text x="430" y="103" text-anchor="middle">Signal another process</text>
+<path class="wall" d="M196 78v8M196 110v8"/><path class="open" d="M136 98H282m-9-6 9 6-9 6"/><circle class="go" cy="98" r="6" style="animation-delay:0.00s"/>
+<path class="wall" d="M664 78v40"/><path class="shut" d="M724 98H678"/><circle class="stop" cy="98" r="6" style="animation-delay:0.00s"/>
+<text x="430" y="143" text-anchor="middle">Read its environment</text>
+<path class="wall" d="M196 118v40"/><path class="shut" d="M136 138H182"/><circle class="stopl" cy="138" r="6" style="animation-delay:0.18s"/>
+<path class="wall" d="M664 118v40"/><path class="shut" d="M724 138H678"/><circle class="stop" cy="138" r="6" style="animation-delay:0.18s"/>
+<text x="430" y="183" text-anchor="middle">Open its cgroup.kill</text>
+<path class="wall" d="M196 158v8M196 190v8"/><path class="open" d="M136 178H282m-9-6 9 6-9 6"/><circle class="go" cy="178" r="6" style="animation-delay:0.36s"/>
+<path class="wall" d="M664 158v40"/><path class="shut" d="M724 178H678"/><circle class="stop" cy="178" r="6" style="animation-delay:0.36s"/>
+<text x="430" y="223" text-anchor="middle">Own cgroup.kill, new namespace</text>
+<path class="wall" d="M196 198v8M196 230v8"/><path class="open" d="M136 218H282m-9-6 9 6-9 6"/><circle class="go" cy="218" r="6" style="animation-delay:0.54s"/>
+<path class="wall" d="M664 198v40"/><path class="shut" d="M724 218H678"/><circle class="stop" cy="218" r="6" style="animation-delay:0.54s"/>
+<text x="430" y="263" text-anchor="middle">Reach a D-Bus socket</text>
+<path class="wall" d="M196 238v8M196 270v8"/><path class="open" d="M136 258H282m-9-6 9 6-9 6"/><circle class="go" cy="258" r="6" style="animation-delay:0.72s"/>
+<path class="wall" d="M664 238v40"/><path class="shut" d="M724 258H678"/><circle class="stop" cy="258" r="6" style="animation-delay:0.72s"/>
+<text x="430" y="303" text-anchor="middle">Reach your systemd's socket</text>
+<path class="wall" d="M196 278v8M196 310v8"/><path class="open" d="M136 298H282m-9-6 9 6-9 6"/><circle class="go" cy="298" r="6" style="animation-delay:0.90s"/>
+<path class="wall" d="M664 278v40"/><path class="shut" d="M724 298H678"/><circle class="stop" cy="298" r="6" style="animation-delay:0.90s"/>
+<text x="430" y="343" text-anchor="middle">Share /dev/shm</text>
+<path class="wall" d="M196 318v8M196 350v8"/><path class="open" d="M136 338H282m-9-6 9 6-9 6"/><circle class="go" cy="338" r="6" style="animation-delay:1.08s"/>
+<path class="wall" d="M664 318v40"/><path class="shut" d="M724 338H678"/><circle class="stop" cy="338" r="6" style="animation-delay:1.08s"/>
+<text class="s" x="430" y="384" text-anchor="middle">As sameuid-probe reports it</text>
+</svg>
