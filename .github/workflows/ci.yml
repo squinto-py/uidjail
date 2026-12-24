@@ -11,8 +11,9 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Allow user namespaces and start a systemd user manager
         run: |
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
@@ -21,30 +22,44 @@ jobs:
           echo "XDG_RUNTIME_DIR=/run/user/$(id -u)" >> "$GITHUB_ENV"
           sudo apt-get update
           sudo apt-get install -y bubblewrap shellcheck
-      - run: shellcheck bin/* tests/*.sh examples/*.sh
-      - run: tests/run.sh
-      - run: tests/mutants.sh
-      - run: examples/demo.sh
+      - run: shellcheck bin/* tests/*.sh examples/*.sh docs/*.sh
+      # The scope gives the tests a cgroup that this user owns. Without one, the tests of cgroup.kill skip themselves.
+      - run: systemd-run --user --quiet --scope --collect tests/run.sh
+      - run: systemd-run --user --quiet --scope --collect tests/mutants.sh
+      - if: ${{ !cancelled() }}
+        run: examples/demo.sh
       - name: Check the installed commands
+        if: ${{ !cancelled() }}
         run: |
           install -D -m 755 -t ~/.local/bin bin/uidjail bin/sameuid-probe
           cd /tmp && PATH=$HOME/.local/bin:$PATH sameuid-probe uidjail
 
+  mutants-with-new-bash:
+    # Ubuntu 24.04 has bash 5.2. One line of uidjail matters only since bash 5.3, so this checks that line there.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - run: tests/container.sh ubuntu:26.04 tests/mutants.sh test_the_job_does_not_ignore_interrupts
+
   distributions:
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
         image: ["debian:12", "debian:13", "ubuntu:24.04", "ubuntu:26.04", "fedora:43", "archlinux:latest"]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - run: tests/container.sh "${{ matrix.image }}"
 
   gitleaks:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
       - run: docker run --rm -v "$PWD:/repo:ro" ghcr.io/gitleaks/gitleaks:v8.30.1 git /repo --redact --verbose

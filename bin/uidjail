@@ -11,8 +11,9 @@ if [ "${1-}" != --inside ]; then
       --keep) path=$(realpath -sm -- "${2-}" 2>/dev/null) || path=''
         [[ $path = /run/?* && -e $path ]] || { echo "uidjail: --keep needs an existing path under /run" >&2; exit 2; }
         keep+=("$path"); shift 2 ;;
+      --keep=*) set -- --keep "${1#*=}" "${@:2}" ;;
       --version) echo "uidjail 0.1.0"; exit ;;
-      --help) echo "$usage"; exit ;;
+      -h | --help) echo "$usage"; echo "--keep brings back a path that the jail hides, read-only."; exit ;;
       --) shift; break ;;
       -*) echo "$usage" >&2; exit 2 ;;
       *) break ;;
@@ -27,24 +28,31 @@ if [ "${1-}" != --inside ]; then
     trap - INT QUIT
     exec {report}>&1 <&"$in" >&"$out" {in}<&- {out}>&-
     exec setpriv --pdeathsig KILL setsid unshare --user --map-root-user --mount --ipc --pid --fork --kill-child --mount-proc \
-      setsid bash "$(realpath "$0")" --inside "$report" "$(id -u)" "$(id -g)" "${#keep[@]}" "${keep[@]}" "$@"
+      setsid bash -p "$(realpath "$0")" --inside "$report" "$(id -u)" "$(id -g)" "${#keep[@]}" "${keep[@]}" "$@"
   )
+  exec {in}<&- {out}>&-
   # unshare does not pass signals on, so this shell stays outside and sends them to the process group of the job.
   ready='' canceled=''
   # shellcheck disable=SC2317,SC2329
   pass() {
     local init=''
-    [ "$ready" ] || { canceled=1; kill -s KILL $! || :; }
+    [ "$ready" ] || { canceled=1; kill -s KILL $! || :; return; }
     read -r init _ < "/proc/$!/task/$!/children" || :
-    kill -s "$1" -- "-$init" || :
+    [ -z "$init" ] || kill -s "$1" -- "-$init" || :
   } 2>/dev/null
   trap 'pass INT' INT; trap 'pass TERM' TERM; trap 'pass HUP' HUP
+  trap 'pass QUIT' QUIT; trap 'pass USR1' USR1; trap 'pass USR2' USR2
   # The jail reports through a pipe that the job can receive signals, and then its exit status, because "wait" can lose
   # the status when signals arrive.
+  next_line() { # next_line NAME
+    # bash handles a signal that comes just before "read" starts to wait only after "read" ends. So it must end often.
+    until read -r -t 1 "$1" <&"$status"; do [ $? -gt 128 ] || return 1; done
+  }
+  trap '' ALRM # bash 5.2 uses this signal for "-t", and one that comes late would kill this shell.
   rc=''
-  { read -r ready && read -r rc; } <&"$status" || :
+  { next_line ready && next_line rc; } || :
   exec 2>/dev/null # bash 5.3 can print an internal warning when a signal arrives during the next line.
-  trap '' INT TERM HUP
+  trap '' INT TERM HUP QUIT USR1 USR2
   # unshare ends after process 1, and process 1 ends after everything that the job left behind.
   last=0; wait $! || last=$?
   if [ -z "$ready" ] || [ "$canceled" ]; then rc=125; fi
@@ -52,18 +60,20 @@ if [ "${1-}" != --inside ]; then
 fi
 
 [ $$ = 1 ] || { echo "uidjail: --inside is internal" >&2; exit 2; }
-trap 'echo "uidjail: setup failed, so the command did not run" >&2; exit 125' ERR
+trap '[ $BASHPID != 1 ] || echo "uidjail: setup failed, so the command did not run" >&2; exit 125' ERR
 report=$2 uid=$3 gid=$4 n=$5; shift 5
 keep=("${@:1:n}"); shift "$n"
 
 read_only() { # read_only FOLDER: remounts the folder and every mount under it
   # "mount -o ro=recursive" would be shorter, but before util-linux 2.39 it does nothing and reports success.
-  local dir flags
+  local dir flags mounts
   local -A last
+  mounts=$(cat /proc/self/mountinfo) # Not in the loop, where a failure would look like an empty list.
   while read -r _ _ _ _ dir flags _; do
     printf -v dir %b "${dir//\\/\\0}"
     if [[ $dir = "$1" || $dir = "$1"/* ]]; then last[$dir]=$flags; fi
-  done <<< "$(cat /proc/self/mountinfo)"
+  done <<< "$mounts"
+  [ "${last[$1]-}" ]
   for dir in "${!last[@]}"; do
     [ -e "$dir" ] || continue # Only root can enter the folder that it is in, so the job can't reach it either.
     mount -o "remount,bind,${last[$dir]/#rw/ro}" "$dir"
@@ -85,10 +95,18 @@ mount -t tmpfs -o nosuid,nodev,mode=1777 tmpfs /dev/shm
 run=/dev/shm/run
 mkdir "$run"
 mount -t tmpfs -o nosuid,nodev,mode=755 tmpfs "$run"
-paths=(/run/current-system /run/nscd "$(realpath -m /etc/resolv.conf)" "${keep[@]}")
+dns=$(realpath -m /etc/resolv.conf)
+paths=(/run/current-system /run/nscd "$dns" "${keep[@]}")
+# A link comes back as a link, so a path below a link comes back in the place that the link leads to.
+for i in "${!paths[@]}"; do
+  for f in "${paths[@]}"; do
+    if [[ -L $f && ${paths[i]} = "$f"/* ]]; then paths[i]=$(realpath -- "${paths[i]%/*}")/${paths[i]##*/}; fi
+  done
+done
 # Sorting puts a folder before its contents. A path that is there already came with its folder, and writing to it
 # would write outside the jail.
 mapfile -d '' -t paths < <(printf '%s\0' "${paths[@]}" | LC_ALL=C sort -zu)
+wait $! # This fails if sort failed.
 for f in "${paths[@]}"; do
   [[ $f = /run/?* && -e $f ]] || continue
   t=$run/${f#/run/}
@@ -104,6 +122,9 @@ rmdir "$run"
 # The old working directory still points at the old mounts, and so can $PWD, for example as /proc/self/cwd.
 wd=$(realpath . && echo .) # The dot protects a line break at the end of the name.
 cd "${wd%$'\n'.}"
+
+# Another user namespace must work, because the command starts in one.
+unshare --user true
 
 # The command gets your uid back and no capabilities. This shell stays as PID 1 and reaps orphans.
 # The kernel drops signals to PID 1, so "ready" comes from the process that becomes the command.

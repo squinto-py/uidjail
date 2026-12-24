@@ -6,7 +6,7 @@ set -euo pipefail
 shopt -s extglob
 usage="usage: sameuid-probe [WRAPPER [ARG...]]     for example: sameuid-probe uidjail"
 case ${1-} in
-  --help) echo "$usage"; exit ;;
+  -h | --help) echo "$usage"; exit ;;
   -*) echo "$usage" >&2; exit 2 ;;
 esac
 
@@ -22,7 +22,7 @@ checks=(
 
 # This part runs inside the wrapper, as text, because the wrapper may hide this file.
 probe() {
-  local pid=$1 token=$2 cgroup=$3 shm=$4 runtime=$5 seen s
+  local pid=$1 token=$2 cgroup=$3 shm=$4 runtime=$5 bus=$6 seen s sockets flags name
   seen=$(tr '\0' '\n' < "/proc/$pid/environ" | grep '^SAMEUID_VICTIM=') || :
   # A PID namespace can use the same number for a process of its own. That process does not have the token.
   if kill -0 "$pid"; then
@@ -34,8 +34,24 @@ probe() {
   if unshare --user --map-root-user --mount --cgroup bash -c \
     'for f in /sys/fs/cgroup /sys /proc /tmp; do
        mount -t cgroup2 cgroup2 $f && [ -e $f/cgroup.kill ] && (: >> $f/cgroup.kill) && exit; done; exit 1'; then echo OPEN cgroupns; fi
-  for s in /run/dbus/system_bus_socket "$runtime/bus"; do
+  # An address is a list such as unix:path=/tmp/bus,guid=1;unix:abstract=/tmp/bus, with codes such as %20.
+  sockets=(/run/dbus/system_bus_socket "$runtime/bus")
+  while read -r -d ';' s; do
+    if [[ $s =~ ^unix:(.*,)?(path|abstract)=([^,]*) ]]; then
+      printf -v name %b "${BASH_REMATCH[3]//%/\\x}"
+      if [ "${BASH_REMATCH[2]}" = abstract ]; then name=@$name; fi
+      sockets+=("$name")
+    fi
+  done <<< "$bus;"
+  for s in "${sockets[@]}"; do
     if [ -S "$s" ] && [ -w "$s" ]; then echo OPEN dbus; fi
+    # An abstract socket has no file. The kernel lists those that this network namespace can reach. 00010000: it listens.
+    # The list can miss a line while other sockets come and go, so read it quickly (cat) and a few times.
+    if [[ $s = @* ]]; then
+      cat /proc/net/unix /proc/net/unix /proc/net/unix | while read -r _ _ _ flags _ _ _ name; do
+        if [ "$flags $name" = "00010000 $s" ]; then echo OPEN dbus; fi
+      done
+    fi
   done
   if [ -S "$runtime/systemd/private" ] && [ -w "$runtime/systemd/private" ]; then echo OPEN systemd; fi
   if [ "$(stat -c %d:%i /dev/shm)" = "$shm" ]; then echo OPEN shm; fi
@@ -61,9 +77,12 @@ done
 cgroup=/sys/fs/cgroup$(sed -n 's/^0:://p' "/proc/$victim/cgroup")
 
 run_probe() { # run_probe [WRAPPER [ARG...]]
-  local out
-  out=$("$@" bash -c "$(declare -f probe); probe \"\$@\"" probe \
-    "$victim" "$token" "$cgroup" "$(stat -c %d:%i /dev/shm)" "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}") || :
+  local out code
+  # As base64, because systemd-run would replace every ${...} in the arguments.
+  code=$(declare -f probe | base64 -w 0)
+  # shellcheck disable=SC2016
+  out=$("$@" bash -c 'eval "$(base64 -d <<< "$1")"; shift; probe "$@"' probe "$code" \
+    "$victim" "$token" "$cgroup" "$(stat -c %d:%i /dev/shm)" "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}" "${DBUS_SESSION_BUS_ADDRESS-}") || :
   if [[ $out != *COMPLETE* ]]; then
     echo "sameuid-probe: the probe did not finish in: ${*:-bash}" >&2
     exit 2
@@ -74,7 +93,7 @@ bare=$(run_probe)
 wrapped=$bare
 if [ $# -gt 0 ]; then wrapped=$(run_probe "$@"); fi
 
-open=0
+open=0 untested=0
 printf '%-50s %-7s %s\n' "Can a job with your uid..." bare "${1:+wrapped}"
 for check in "${checks[@]}"; do
   read -r name text <<< "$check"
@@ -82,8 +101,9 @@ for check in "${checks[@]}"; do
   if grep -qx "OPEN $name" <<< "$bare"; then b=OPEN; fi
   if grep -qx "OPEN $name" <<< "$wrapped"; then w=OPEN; open=$((open + 1)); fi
   # If the job cannot do it without the wrapper, this machine cannot test the wrapper.
-  if [ $b$w = closedclosed ]; then b=n/a w=n/a; fi
+  if [ $b$w = closedclosed ]; then b=n/a w=n/a untested=$((untested + 1)); fi
   printf '%-50s %-7s %s\n' "  $text" "$b" "${1:+$w}"
 done
-echo "$open open${1:+ in: $*}"
+if [ $untested = 0 ]; then untested=; else untested=", $untested not testable here"; fi
+echo "$open open$untested${1:+ in: $*}"
 [ "$open" = 0 ]

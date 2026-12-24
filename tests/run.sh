@@ -12,9 +12,22 @@ fail() { local text="$*"; echo "FAIL $name: ${text//$'\n'/|}"; exit 1; }
 skip() { echo "skip $name: $*"; exit 0; }
 equal() { [ "$1" = "$2" ] || fail "$3: got '$1', want '$2'"; }
 
+# fake COMMAND CODE: puts a script before COMMAND in PATH. It runs the code, and then the real command with its arguments.
+# Process 1 of the jail takes no functions from the environment, so a test can change its commands only like this.
+fake() {
+  if [ -z "${fakes-}" ]; then
+    fakes=$(mktemp -d)
+    export fakes
+    trap 'rm -rf "$fakes"' EXIT
+  fi
+  printf '#!%s\n%s\nexec %q "$@"\n' "$(type -P bash)" "$2" "$(type -P "$1")" > "$fakes/$1"
+  chmod +x "$fakes/$1"
+  PATH=$fakes:$PATH
+}
+
 # start CODE: runs bash code in the jail in the background, as $job, and waits until it prints a line.
 start() {
-  exec {output}< <(exec "$jail" bash -c "$1" 2>&1)
+  exec {output}< <(trap - INT QUIT; exec "$jail" bash -c "$1" 2>&1)
   job=$!
   read -r -t 30 <&"$output" || fail "the job did not start"
 }
@@ -28,7 +41,8 @@ finished() {
 
 test_probe_is_closed_in_the_jail() {
   local out rc=0
-  out=$("$probe" "$jail") || rc=$?
+  # uidjail hides the bus sockets in /run only.
+  out=$(DBUS_SESSION_BUS_ADDRESS='' "$probe" "$jail") || rc=$?
   grep -q 'kill -0.*OPEN *closed$' <<< "$out" || fail "no control for signals: $out"
   equal "$rc" 0 "exit status"
 }
@@ -41,12 +55,49 @@ test_probe_reports_holes_and_broken_wrappers() {
   equal "$rc" 2 "exit status for a wrapper that does not run the probe"
 }
 
+test_probe_works_in_wrappers_that_replace_variables() {
+  # systemd-run replaces every ${...} in the arguments.
+  local rc=0
+  # shellcheck disable=SC2016
+  "$probe" bash -c '[[ $* != *"\${"* ]] || exit; exec "$@"' bash > /dev/null || rc=$?
+  equal "$rc" 1 "exit status"
+}
+
 test_probe_finds_a_new_cgroup_mount_without_sys() {
   hide_sys() { unshare --user --map-root-user --mount bash -c 'mount -t tmpfs tmpfs /sys; exec "$@"' bash "$@"; }
   local out
   grep -q 'new namespace .*OPEN' <<< "$("$probe")" || skip "a new cgroup mount does not work here"
   out=$("$probe" bash -c "$(declare -f hide_sys); hide_sys \"\$@\"" bash) || :
   grep -q 'new namespace .*OPEN *OPEN$' <<< "$out" || fail "$out"
+}
+
+test_probe_finds_a_bus_outside_run() {
+  command -v python3 > /dev/null || skip "no python3"
+  local folder address out
+  folder=$(mktemp -d)
+  exec {ready}< <(exec python3 -c '
+import socket, sys, time
+sockets = [socket.socket(socket.AF_UNIX) for _ in range(2)]
+for s, name in zip(sockets, (sys.argv[1] + "/a bus", "\0" + sys.argv[1])):
+    s.bind(name)
+    s.listen()
+print(flush=True)
+time.sleep(60)' "$folder")
+  read -r <&"$ready"
+  for address in "unix:path=$folder/a%20bus,guid=1" "tcp:host=localhost;unix:guid=1,abstract=$folder" "unix:path=$folder/none"; do
+    out+=$(DBUS_SESSION_BUS_ADDRESS=$address "$probe" "$jail" | grep -o 'D-Bus.*')$'\n'
+  done
+  kill $!
+  rm -r "$folder"
+  equal "$(grep -c 'OPEN *OPEN$' <<< "$out")" 2 "number of open sockets in $out"
+}
+
+test_a_new_cgroup_namespace_is_refused() {
+  # The probe can only show this hole if you own the cgroup that the tests run in. This test always can.
+  unshare --user --map-root-user --cgroup true 2> /dev/null || skip "no cgroup namespaces here"
+  "$jail" unshare --user --map-root-user true || fail "no nested user namespace"
+  "$jail" unshare --user --map-root-user --cgroup true 2> /dev/null && fail "a new cgroup namespace works"
+  return 0
 }
 
 test_working_directory_in_run_is_the_new_run() {
@@ -89,6 +140,16 @@ test_the_job_can_clean_up_after_a_signal() {
   finished $'bye\nrc 5'
 }
 
+test_other_signals_reach_the_job_too() {
+  (trap 'exit 0' QUIT; kill -QUIT "$BASHPID"; exit 1) || skip "the tests started with SIGQUIT ignored"
+  local signal
+  for signal in QUIT USR1 USR2; do
+    start "trap 'echo bye; exit 5' $signal; echo; sleep 20 & wait"
+    kill -s "$signal" "$job"
+    finished $'bye\nrc 5'
+  done
+}
+
 test_the_job_can_clean_up_after_a_hangup() {
   (trap 'exit 0' HUP; kill -HUP "$BASHPID"; exit 1) || skip "the tests started with SIGHUP ignored"
   start 'trap "sleep 0.1; echo bye; exit 5" HUP; echo; sleep 20 & wait'
@@ -124,9 +185,8 @@ test_a_kill_signal_leaves_no_job() {
 }
 
 test_a_signal_during_setup_runs_nothing() {
-  # The first mount reports that setup has started, and then takes a while. "read -t" would add its own signal handler.
-  mount() { [ "${waited-}" ] || { waited=1; echo; for ((i = 0; i < 100000; i++)); do :; done; }; command mount "$@"; }
-  export -f mount
+  # The first mount reports that setup has started, and then takes a while.
+  fake mount '[ -e "$fakes/waited" ] || { : > "$fakes/waited"; echo; sleep 1; }'
   start "echo ran"
   kill "$job"
   finished "rc 125"
@@ -134,8 +194,7 @@ test_a_signal_during_setup_runs_nothing() {
 
 test_early_signals_are_not_lost() {
   # The last call of realpath is just before the command starts. It prints a line, so that half of the signals come around then.
-  realpath() { [[ $$ != 1 || $* != . ]] || echo >&2; command realpath "$@"; }
-  export -f realpath
+  fake realpath '[ "$*" != . ] || echo >&2'
   local out i ready
   out=$(for i in $(seq 0 19); do
     { "$jail" sleep 3 & sleep "0.0$((100 + i * 20))"; kill $!; wait $!; echo $?; } 2> /dev/null &
@@ -156,13 +215,44 @@ test_a_missing_namespace_runs_nothing() {
   equal "$(unshare --user --map-root-user bash -c 'echo 0 > /proc/sys/user/max_mnt_namespaces; "$1" echo ran 2> /dev/null; echo $?' bash "$jail")" 125 output
 }
 
-test_a_failed_step_runs_nothing() {
-  mount() { [[ $* != *mqueue* && $* != *remount* ]] && command mount "$@"; }
-  export -f mount
+nothing_runs() { # nothing_runs WHAT
   local out rc=0
   out=$("$jail" echo ran 2>&1) || rc=$?
-  equal "$out" "uidjail: setup failed, so the command did not run" output
-  equal "$rc" 125 "exit status"
+  equal "$out" "uidjail: setup failed, so the command did not run" "output with $1"
+  equal "$rc" 125 "exit status with $1"
+}
+test_a_failed_step_runs_nothing() {
+  fake mount '[[ $* != *mqueue* && $* != *remount* ]] || exit 1'
+  nothing_runs "a failed mount"
+}
+test_an_unreadable_mount_table_runs_nothing() {
+  fake cat '[ "$*" != /proc/self/mountinfo ] || exit 1'
+  nothing_runs "a failed read"
+}
+test_an_empty_mount_table_runs_nothing() {
+  fake cat '[ "$*" != /proc/self/mountinfo ] || exit 0'
+  nothing_runs "an empty table"
+}
+test_an_unknown_dns_file_runs_nothing() {
+  fake realpath '[ "$1" != -m ] || exit 1'
+  nothing_runs "a failed realpath"
+}
+test_a_failed_sort_runs_nothing() {
+  fake sort 'cat > /dev/null; exit 1'
+  nothing_runs "a failed sort"
+}
+test_no_second_user_namespace_runs_nothing() {
+  equal "$(unshare --user --map-root-user bash -c 'echo 1 > /proc/sys/user/max_user_namespaces; "$1" echo ran 2> /dev/null; echo $?' bash "$jail")" 125 output
+}
+
+test_code_from_the_environment_does_not_run_in_process_1() {
+  local file
+  file=$(mktemp)
+  echo '[ $$ != 1 ] || echo "BASH_ENV ran in process 1"' > "$file"
+  mkdir() { [ $$ != 1 ] || echo "a function ran in process 1"; command mkdir "$@"; }
+  export -f mkdir
+  equal "$(BASH_ENV=$file "$jail" bash -c 'echo "$BASH_ENV"; declare -F mkdir' 2>&1)" "$file"$'\n'mkdir "the environment of the job"
+  rm "$file"
 }
 
 test_the_job_does_not_ignore_interrupts() {
@@ -198,21 +288,23 @@ test_the_command_runs_as_it_would_outside() {
 test_orphans_are_reaped_and_end_with_the_command() {
   # The command is a sleep, which reaps nothing.
   start 'echo; setsid sleep 20 & (setsid sleep 0.1 &)
-    (sleep 0.4; cat /proc/[0-9]*/stat 2> /dev/null | grep -c ") Z ") & exec sleep 2'
+    (sleep 1; cat /proc/[0-9]*/stat 2> /dev/null | grep -c ") Z ") & exec sleep 3'
   finished $'0\nrc 0'
 }
 
 test_nothing_runs_after_uidjail_returns() {
-  # The orphan and this test write to one pipe, so a line after "returned" comes from an orphan that still runs.
-  local out
-  out=$(for _ in $(seq 40); do
-    { "$jail" bash -c 'while echo x; do :; done & sleep 0.05'; echo returned; } | sed '1,/returned/d' | head -n 1 &
-  done; wait)
-  equal "$out" "" "output of orphans"
+  # Orphans run until process 1 ends, so uidjail must wait for that and not only for the exit status. Here, process 1
+  # takes a second to end after it reports the status. It is a bash that reads the script with another "echo".
+  fake bash 'if [ "${3-}" = --inside ]; then exec '"$(type -P bash)"' -p -c '\''
+    echo() { builtin echo "$@"; [ "$*" != 7 ] || { sleep 1; : > "$fakes/ended"; }; }; . "$@"'\'' bash "${@:2}"; fi'
+  "$jail" bash -c 'exit 7'
+  equal $? 7 "exit status"
+  [ -e "$fakes/ended" ] || fail "process 1 still ran"
 }
 
 test_terminals_and_shared_memory_are_new() {
   equal "$("$jail" bash -c 'ls /dev/pts; ls -A /dev/shm')" ptmx "terminals and shared memory"
+  [ "$("$jail" stat -c %d /dev/pts)" != "$(stat -c %d /dev/pts)" ] || fail "shares terminals"
   [ "$("$jail" readlink /proc/self/ns/ipc)" != "$(readlink /proc/self/ns/ipc)" ] || fail "shares System V IPC"
   [ -d /dev/mqueue ] || return 0
   [ "$("$jail" stat -c %d /dev/mqueue)" != "$(stat -c %d /dev/mqueue)" ] || fail "shares message queues"
@@ -228,6 +320,7 @@ test_run_has_no_sockets_and_is_read_only() {
   command -v find > /dev/null || fail "the tests need find"
   out=$("$jail" find /run -type s 2> /dev/null)
   [[ $out =~ ^(/run/nscd/socket)?$ ]] || fail "sockets: $out"
+  [ "$("$jail" stat -c %d /run)" != "$(stat -c %d /run)" ] || fail "/run is not new"
   "$jail" bash -c ': > /run/x' 2> /dev/null && fail "/run is writable"
   "$jail" bash -c ': > /dev/shm/x' || fail "/dev/shm is not writable"
 }
@@ -276,16 +369,20 @@ test_overlapping_kept_paths_change_nothing_outside() {
     "$1" --keep /run/d --keep /run/d/f cat /run/d/f
     "$1" --keep /run/d/f --keep /run/d cat /run/d/g
     "$1" --keep /run/link --keep /run/link --keep /run/link/f --keep /run/x cat /run/link/f
-    echo outside; cat /run/d/f /run/d/g /run/x/f; ls -A /run/x')" $'1\n1\n2\n3\noutside\n1\n2\n3\nf' "files in the jail, then outside"
+    ln -s x /run/a; "$1" --keep /run/a --keep /run/a/f --keep /run/x cat /run/a/f; "$1" --keep /run/a --keep /run/a/f cat /run/a/f
+    echo outside; cat /run/d/f /run/d/g /run/x/f; ls -A /run/x')" $'1\n1\n2\n3\n3\n3\noutside\n1\n2\n3\nf' "files in the jail, then outside"
 }
 
 test_default_paths_can_be_kept_too() {
-  local f dns
+  local f dns some=
   dns=$(realpath -m /etc/resolv.conf)
   for f in /run/current-system "$dns" "${dns%/*}"; do
     [[ $f = /run/?* && -e $f ]] || continue
+    some=1
     "$jail" --keep "$f" test -e "$f" || fail "--keep $f"
+    "$jail" --keep="$f" test -e "$f" || fail "--keep=$f"
   done
+  [ "$some" ] || skip "the jail keeps nothing by default here"
 }
 
 test_the_job_cannot_undo_the_jail() {
@@ -315,6 +412,7 @@ test_usage() {
   equal "$("$jail" --keep 2> /dev/null; echo $?)" 2 "exit status for --keep without a path"
   equal "$("$jail" --keep '' true 2>&1)" "uidjail: --keep needs an existing path under /run" "the error for an empty path"
   equal "$("$jail" -- echo --keep)" --keep "arguments after --"
+  [[ $("$jail" -h) = "usage: "* ]] || fail "-h"
   [[ $("$jail" --version) = "uidjail "* ]] || fail "--version"
 }
 
@@ -331,12 +429,23 @@ test_the_bubblewrap_equivalent_is_closed() {
   "$probe" examples/bwrap-equivalent.sh > /dev/null || fail "a hole is open"
 }
 
+test_a_run_without_tests_fails() {
+  local folder rc=0
+  folder=$(mktemp -d)
+  mkdir "$folder/tests"
+  sed 's/^test_/no_/' tests/run.sh > "$folder/tests/run.sh"
+  bash "$folder/tests/run.sh" > /dev/null 2>&1 || rc=$?
+  rm -r "$folder"
+  equal "$rc" 1 "exit status"
+}
+
 run_test() {
   name=$1
   trap - INT QUIT # Background jobs ignore these, and every child would inherit that.
   "$name" && echo "ok   $name"
 }
-if [ $# -eq 0 ]; then mapfile -t names < <(compgen -A function test_); else names=("$@"); fi
+if [ $# -eq 0 ]; then mapfile -t names < <(declare -F | sed -n 's/^declare -f \(test_\)/\1/p'); else names=("$@"); fi
+[ ${#names[@]} -gt 0 ] || { echo "there are no tests" >&2; exit 1; }
 results=$(for t in "${names[@]}"; do run_test "$t" & done; wait)
 sort <<< "$results"
 count() { grep -c "^$1" <<< "$results"; }
