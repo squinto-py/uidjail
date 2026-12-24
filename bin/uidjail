@@ -1,0 +1,116 @@
+#!/usr/bin/env bash
+# uidjail: run a command that cannot see, signal, or control your other processes. It needs no root.
+# docs/how-it-works.md explains every line. If a setup step fails, the command does not run.
+set -Eeuo pipefail
+usage="usage: uidjail [--keep /run/PATH]... [--] COMMAND [ARG...]"
+
+if [ "${1-}" != --inside ]; then
+  keep=()
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --keep) path=$(realpath -sm -- "${2-}" 2>/dev/null) || path=''
+        [[ $path = /run/?* && -e $path ]] || { echo "uidjail: --keep needs an existing path under /run" >&2; exit 2; }
+        keep+=("$path"); shift 2 ;;
+      --version) echo "uidjail 0.1.0"; exit ;;
+      --help) echo "$usage"; exit ;;
+      --) shift; break ;;
+      -*) echo "$usage" >&2; exit 2 ;;
+      *) break ;;
+    esac
+  done
+  [ $# -gt 0 ] || { echo "$usage" >&2; exit 2; }
+
+  # Root in this namespace is still your uid outside. It is only for the mounts below.
+  for fd in 0 1 2; do [ -e "/proc/self/fd/$fd" ] || eval "exec $fd<>/dev/null"; done
+  exec {in}<&0 {out}>&1
+  exec {status}< <(
+    trap - INT QUIT
+    exec {report}>&1 <&"$in" >&"$out" {in}<&- {out}>&-
+    exec setpriv --pdeathsig KILL setsid unshare --user --map-root-user --mount --ipc --pid --fork --kill-child --mount-proc \
+      setsid bash "$(realpath "$0")" --inside "$report" "$(id -u)" "$(id -g)" "${#keep[@]}" "${keep[@]}" "$@"
+  )
+  # unshare does not pass signals on, so this shell stays outside and sends them to the process group of the job.
+  ready='' canceled=''
+  # shellcheck disable=SC2329
+  pass() {
+    local init=''
+    [ "$ready" ] || { canceled=1; kill -s KILL $! || :; }
+    read -r init _ < "/proc/$!/task/$!/children" || :
+    kill -s "$1" -- "-$init" || :
+  } 2>/dev/null
+  trap 'pass INT' INT; trap 'pass TERM' TERM; trap 'pass HUP' HUP
+  # The jail reports through a pipe that the job can receive signals, and then its exit status, because "wait" can lose
+  # the status when signals arrive.
+  rc=''
+  { read -r ready && read -r rc; } <&"$status" || :
+  exec 2>/dev/null # bash 5.3 can print an internal warning when a signal arrives during the next line.
+  trap '' INT TERM HUP
+  # unshare ends after process 1, and process 1 ends after everything that the job left behind.
+  last=0; wait $! || last=$?
+  if [ -z "$ready" ] || [ "$canceled" ]; then rc=125; fi
+  exit "${rc:-$last}"
+fi
+
+[ $$ = 1 ] || { echo "uidjail: --inside is internal" >&2; exit 2; }
+trap 'echo "uidjail: setup failed, so the command did not run" >&2; exit 125' ERR
+report=$2 uid=$3 gid=$4 n=$5; shift 5
+keep=("${@:1:n}"); shift "$n"
+
+read_only() { # read_only FOLDER: remounts the folder and every mount under it
+  # "mount -o ro=recursive" would be shorter, but before util-linux 2.39 it does nothing and reports success.
+  local dir flags
+  local -A last
+  while read -r _ _ _ _ dir flags _; do
+    printf -v dir %b "${dir//\\/\\0}"
+    if [[ $dir = "$1" || $dir = "$1"/* ]]; then last[$dir]=$flags; fi
+  done <<< "$(cat /proc/self/mountinfo)"
+  for dir in "${!last[@]}"; do
+    [ -e "$dir" ] || continue # Only root can enter the folder that it is in, so the job can't reach it either.
+    mount -o "remount,bind,${last[$dir]/#rw/ro}" "$dir"
+  done
+}
+
+# You own the cgroup.kill files of your services, and systemd's ProtectSystem=strict leaves them writable.
+mount --rbind /sys /sys
+read_only /sys
+# Without this limit, a new cgroup namespace allows a new, writable cgroup mount.
+echo 0 > /proc/sys/user/max_cgroup_namespaces
+
+# Terminals, shared memory, and message queues of your other sessions.
+mount -t devpts -o newinstance,ptmxmode=0666,mode=0620 devpts /dev/pts
+mount -t tmpfs -o nosuid,nodev,mode=1777 tmpfs /dev/shm
+[ ! -d /dev/mqueue ] || mount -t mqueue mqueue /dev/mqueue
+
+# /run has the D-Bus, systemd, and container sockets. Only what name lookups and NixOS need comes back, read-only.
+run=/dev/shm/run
+mkdir "$run"
+mount -t tmpfs -o nosuid,nodev,mode=755 tmpfs "$run"
+paths=(/run/current-system /run/nscd "$(realpath -m /etc/resolv.conf)" "${keep[@]}")
+# Sorting puts a folder before its contents. A path that is there already came with its folder, and writing to it
+# would write outside the jail.
+mapfile -d '' -t paths < <(printf '%s\0' "${paths[@]}" | LC_ALL=C sort -zu)
+for f in "${paths[@]}"; do
+  [[ $f = /run/?* && -e $f ]] || continue
+  t=$run/${f#/run/}
+  if [ -e "$t" ] || [ -L "$t" ]; then continue; fi
+  mkdir -p "${t%/*}"
+  if [ -L "$f" ]; then cp -P "$f" "$t"; continue; fi
+  if [ -d "$f" ]; then mkdir -p "$t"; else : > "$t"; fi
+  mount --rbind "$f" "$t"
+done
+read_only "$run"
+mount --no-mtab --move "$run" /run
+rmdir "$run"
+# The old working directory still points at the old mounts, and so can $PWD, for example as /proc/self/cwd.
+wd=$(realpath . && echo .) # The dot protects a line break at the end of the name.
+cd "${wd%$'\n'.}"
+
+# The command gets your uid back and no capabilities. This shell stays as PID 1 and reaps orphans.
+# The kernel drops signals to PID 1, so "ready" comes from the process that becomes the command.
+exec {err}>&2 2>/dev/null # Only the command writes errors from here, not this shell ("Terminated").
+rc=0
+(
+  echo ready >&"$report"
+  exec unshare --user --map-user="$uid" --map-group="$gid" -- "$@" 2>&"$err" {err}>&- {report}>&-
+) || rc=$?
+echo "$rc" >&"$report"

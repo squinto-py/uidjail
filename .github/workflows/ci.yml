@@ -1,0 +1,50 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Allow user namespaces and start a systemd user manager
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          sudo loginctl enable-linger "$USER"
+          sudo systemctl start "user@$(id -u).service"
+          echo "XDG_RUNTIME_DIR=/run/user/$(id -u)" >> "$GITHUB_ENV"
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap shellcheck
+      - run: shellcheck bin/* tests/*.sh examples/*.sh
+      - run: tests/run.sh
+      - run: tests/mutants.sh
+      - run: examples/demo.sh
+      - name: Check the installed commands
+        run: |
+          install -D -m 755 -t ~/.local/bin bin/uidjail bin/sameuid-probe
+          cd /tmp && PATH=$HOME/.local/bin:$PATH sameuid-probe uidjail
+
+  distributions:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ["debian:12", "debian:13", "ubuntu:24.04", "ubuntu:26.04", "fedora:43", "archlinux:latest"]
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - run: tests/container.sh "${{ matrix.image }}"
+
+  gitleaks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - run: docker run --rm -v "$PWD:/repo:ro" ghcr.io/gitleaks/gitleaks:v8.30.1 git /repo --redact --verbose

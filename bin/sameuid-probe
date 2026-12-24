@@ -1,0 +1,89 @@
+#!/usr/bin/env bash
+# sameuid-probe: what can a job with your uid do to your other processes, bare and inside a sandbox?
+# It is harmless. It sends only signal 0, to a process that it started, and opens cgroup.kill files without writing.
+# Exit status: 0 if nothing is open, 1 if something is, 2 if the probe could not run.
+set -euo pipefail
+shopt -s extglob
+usage="usage: sameuid-probe [WRAPPER [ARG...]]     for example: sameuid-probe uidjail"
+case ${1-} in
+  --help) echo "$usage"; exit ;;
+  -*) echo "$usage" >&2; exit 2 ;;
+esac
+
+checks=(
+  "signal   signal a process outside (kill -0)"
+  "environ  read its environment in /proc"
+  "cgroup   open its cgroup.kill for writing"
+  "cgroupns open its own cgroup.kill in a new namespace"
+  "dbus     reach a D-Bus socket (system or session)"
+  "systemd  reach the private socket of your systemd"
+  "shm      share /dev/shm with your other processes"
+)
+
+# This part runs inside the wrapper, as text, because the wrapper may hide this file.
+probe() {
+  local pid=$1 token=$2 cgroup=$3 shm=$4 runtime=$5 seen s
+  seen=$(tr '\0' '\n' < "/proc/$pid/environ" | grep '^SAMEUID_VICTIM=') || :
+  # A PID namespace can use the same number for a process of its own. That process does not have the token.
+  if kill -0 "$pid"; then
+    if [ "$seen" = "$token" ] || ! : < "/proc/$pid/environ"; then echo OPEN signal; fi
+  fi
+  if [ "$seen" = "$token" ]; then echo OPEN environ; fi
+  if [ -e "$cgroup/cgroup.kill" ] && (: >> "$cgroup/cgroup.kill"); then echo OPEN cgroup; fi
+  # shellcheck disable=SC2016
+  if unshare --user --map-root-user --mount --cgroup bash -c \
+    'for f in /sys/fs/cgroup /sys /proc /tmp; do
+       mount -t cgroup2 cgroup2 $f && [ -e $f/cgroup.kill ] && (: >> $f/cgroup.kill) && exit; done; exit 1'; then echo OPEN cgroupns; fi
+  for s in /run/dbus/system_bus_socket "$runtime/bus"; do
+    if [ -S "$s" ] && [ -w "$s" ]; then echo OPEN dbus; fi
+  done
+  if [ -S "$runtime/systemd/private" ] && [ -w "$runtime/systemd/private" ]; then echo OPEN systemd; fi
+  if [ "$(stat -c %d:%i /dev/shm)" = "$shm" ]; then echo OPEN shm; fi
+  echo COMPLETE
+} 2>/dev/null
+
+# The victim gets a systemd scope of its own if possible, like another service of yours.
+token=SAMEUID_VICTIM=$$.$RANDOM$RANDOM
+start=(env "$token")
+if systemd-run --user --quiet --scope --collect true 2>/dev/null; then
+  start+=(systemd-run --user --quiet --scope --collect)
+fi
+"${start[@]}" sleep 300 > /dev/null 2>&1 &
+victim=$!
+trap 'kill "$victim" 2>/dev/null || :' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+for _ in $(seq 100); do
+  # systemd-run and env replace themselves with sleep, and systemd-run gives it a full path.
+  if [[ $(tr '\0' ' ' < "/proc/$victim/cmdline") = *(/*/)"sleep 300 " ]]; then break; fi
+  sleep 0.02
+done
+cgroup=/sys/fs/cgroup$(sed -n 's/^0:://p' "/proc/$victim/cgroup")
+
+run_probe() { # run_probe [WRAPPER [ARG...]]
+  local out
+  out=$("$@" bash -c "$(declare -f probe); probe \"\$@\"" probe \
+    "$victim" "$token" "$cgroup" "$(stat -c %d:%i /dev/shm)" "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}") || :
+  if [[ $out != *COMPLETE* ]]; then
+    echo "sameuid-probe: the probe did not finish in: ${*:-bash}" >&2
+    exit 2
+  fi
+  echo "$out"
+}
+bare=$(run_probe)
+wrapped=$bare
+if [ $# -gt 0 ]; then wrapped=$(run_probe "$@"); fi
+
+open=0
+printf '%-50s %-7s %s\n' "Can a job with your uid..." bare "${1:+wrapped}"
+for check in "${checks[@]}"; do
+  read -r name text <<< "$check"
+  b=closed w=closed
+  if grep -qx "OPEN $name" <<< "$bare"; then b=OPEN; fi
+  if grep -qx "OPEN $name" <<< "$wrapped"; then w=OPEN; open=$((open + 1)); fi
+  # If the job cannot do it without the wrapper, this machine cannot test the wrapper.
+  if [ $b$w = closedclosed ]; then b=n/a w=n/a; fi
+  printf '%-50s %-7s %s\n' "  $text" "$b" "${1:+$w}"
+done
+echo "$open open${1:+ in: $*}"
+[ "$open" = 0 ]
