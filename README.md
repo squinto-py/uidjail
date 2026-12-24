@@ -134,7 +134,7 @@ uidjail closes one group of holes. It is not a complete sandbox.
 ## Development
 
 - `tests/run.sh` runs the tests in parallel. They work offline and signal only processes that they start.
-- `tests/mutants.sh` breaks the scripts in 56 ways and checks that a test fails each time. It leaves out one of them on bash 5.2, where the line that it breaks does nothing. A test that can't run on your machine counts as skipped.
+- `tests/mutants.sh` breaks the scripts in 57 ways and checks that a test fails each time. It leaves out one of them on bash 5.2, where the line that it breaks does nothing. A test that can't run on your machine counts as skipped.
 - `tests/container.sh IMAGE [SCRIPT]` runs the tests, or another script such as `tests/mutants.sh`, in a container of another distribution.
 - `docs/record.sh` runs the probe again for `docs/explorer.html`. It needs bubblewrap and a systemd user manager.
 

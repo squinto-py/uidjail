@@ -97,10 +97,14 @@ mkdir "$run"
 mount -t tmpfs -o nosuid,nodev,mode=755 tmpfs "$run"
 dns=$(realpath -m /etc/resolv.conf)
 paths=(/run/current-system /run/nscd "$dns" "${keep[@]}")
-# A link comes back as a link, so a path below a link comes back in the place that the link leads to.
+# A link comes back as a link, alone or in its folder, so a path below it comes back in the place that it leads to.
 for i in "${!paths[@]}"; do
-  for f in "${paths[@]}"; do
-    if [[ -L $f && ${paths[i]} = "$f"/* ]]; then paths[i]=$(realpath -- "${paths[i]%/*}")/${paths[i]##*/}; fi
+  link=${paths[i]%/*}
+  while [[ $link = /run/* ]]; do
+    for f in "${paths[@]}"; do
+      if [[ -L $link && $link/ = "$f"/* ]]; then paths[i]=$(realpath -- "${paths[i]%/*}")/${paths[i]##*/}; fi
+    done
+    link=${link%/*}
   done
 done
 # Sorting puts a folder before its contents. A path that is there already came with its folder, and writing to it

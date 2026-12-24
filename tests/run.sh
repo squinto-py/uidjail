@@ -370,7 +370,8 @@ test_overlapping_kept_paths_change_nothing_outside() {
     "$1" --keep /run/d/f --keep /run/d cat /run/d/g
     "$1" --keep /run/link --keep /run/link --keep /run/link/f --keep /run/x cat /run/link/f
     ln -s x /run/a; "$1" --keep /run/a --keep /run/a/f --keep /run/x cat /run/a/f; "$1" --keep /run/a --keep /run/a/f cat /run/a/f
-    echo outside; cat /run/d/f /run/d/g /run/x/f; ls -A /run/x')" $'1\n1\n2\n3\n3\n3\noutside\n1\n2\n3\nf' "files in the jail, then outside"
+    mkdir /run/b; ln -s ../x /run/b/link; "$1" --keep /run/b --keep /run/b/link/f --keep /run/x cat /run/b/link/f
+    echo outside; cat /run/d/f /run/d/g /run/x/f; ls -A /run/x')" $'1\n1\n2\n3\n3\n3\n3\noutside\n1\n2\n3\nf' "files in the jail, then outside"
 }
 
 test_default_paths_can_be_kept_too() {

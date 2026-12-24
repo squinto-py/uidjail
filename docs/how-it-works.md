@@ -176,8 +176,12 @@ mount -t tmpfs -o nosuid,nodev,mode=755 tmpfs "$run"
 dns=$(realpath -m /etc/resolv.conf)
 paths=(/run/current-system /run/nscd "$dns" "${keep[@]}")
 for i in "${!paths[@]}"; do
-  for f in "${paths[@]}"; do
-    if [[ -L $f && ${paths[i]} = "$f"/* ]]; then paths[i]=$(realpath -- "${paths[i]%/*}")/${paths[i]##*/}; fi
+  link=${paths[i]%/*}
+  while [[ $link = /run/* ]]; do
+    for f in "${paths[@]}"; do
+      if [[ -L $link && $link/ = "$f"/* ]]; then paths[i]=$(realpath -- "${paths[i]%/*}")/${paths[i]##*/}; fi
+    done
+    link=${link%/*}
   done
 done
 mapfile -d '' -t paths < <(printf '%s\0' "${paths[@]}" | LC_ALL=C sort -zu)
@@ -202,7 +206,7 @@ cd "${wd%$'\n'.}"
 
 The script builds a small `/run` in the new `/dev/shm`, so it writes nothing outside. Then it moves the new folder over the old one.
 
-A link comes back as a link. If you keep `/run/link` and also `/run/link/file`, the first loop changes the second path to the place that the link leads to. Without that, the script would need a folder where the link already is.
+A link comes back as a link. If you keep `/run/link`, or the folder that it is in, and also `/run/link/file`, the first loop changes the second path to the place that the link leads to. Without that, the script would need a folder where the link already is.
 
 `sort` puts a folder before its contents. If a path is there already, it came with its folder, and it is the real file outside. The script must not write to it, so it skips the path.
 

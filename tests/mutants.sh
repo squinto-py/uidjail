@@ -52,7 +52,8 @@ test_every_mount_under_sys_is_read_only|s, || $dir = "$1"/\* ]], ]],
 test_kept_paths_are_read_only|s, || $dir = "$1"/\* ]], ]],
 test_overlapping_kept_paths_change_nothing_outside|/^  if .*-L "$t" .*continue; fi$/d
 test_overlapping_kept_paths_change_nothing_outside|s/| LC_ALL=C sort -zu/| cat/
-test_overlapping_kept_paths_change_nothing_outside|s/^    if \[\[ -L $f && .*/    :/
+test_overlapping_kept_paths_change_nothing_outside|s/^      if \[\[ -L $link && .*/      :/
+test_overlapping_kept_paths_change_nothing_outside|s,\$link/ = "$f"/\*,$link = "$f",
 test_default_paths_can_be_kept_too|/^  if .*-L "$t" .*continue; fi$/d
 test_usage|s, 2>/dev/null) || path=.*,),
 test_kept_paths_are_read_only|/printf -v dir/d
